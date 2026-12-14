@@ -12,6 +12,8 @@
 
 ينتج APK في `app/build/outputs/apk/debug/app-debug.apk`. يبني سير عمل GitHub Actions نسخة Debug ويرفعها كأثر قابل للتنزيل.
 
+للتنزيل المباشر: [أحدث ملف APK](https://github.com/z23611894-ui/nagham-media-player/raw/refs/heads/main/nagham-media-player.apk).
+
 ## الوظائف
 
 - فحص مكتبة الصوت المحلية واستيراد ملفاتها، أو اختيار ملفات يدوياً عبر منتقي أندرويد؛ تُحفظ نسخة دائمة داخل التطبيق.
