@@ -56,6 +56,7 @@ import androidx.compose.material.icons.filled.MusicNote
 import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Repeat
+import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Restore
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Settings
@@ -210,6 +211,46 @@ private fun NaghamApp(player: MediaController?) {
         ActivityResultContracts.GetContent(),
     ) { uri ->
         if (uri != null) scope.launch { coverPath = withContext(Dispatchers.IO) { repository.saveCover(uri) } }
+    }
+
+    fun scanAudioFiles() {
+        scope.launch {
+            toast = "جارٍ فحص ملفات الصوت..."
+            try {
+                val imported = withContext(Dispatchers.IO) { repository.importDeviceAudio() }
+                toast = if (imported > 0) "تمت إضافة $imported ملف صوتي"
+                else "لا توجد ملفات صوتية جديدة"
+            } catch (_: SecurityException) {
+                toast = "تعذّر فحص الملفات؛ تحقق من إذن الوصول إلى الصوتيات"
+            } catch (_: java.io.IOException) {
+                toast = "تعذّر قراءة بعض ملفات الصوت"
+            } catch (_: IllegalArgumentException) {
+                toast = "تعذّر استيراد ملف صوتي غير مدعوم"
+            }
+        }
+    }
+
+    val mediaPermission = androidx.activity.compose.rememberLauncherForActivityResult(
+        ActivityResultContracts.RequestMultiplePermissions(),
+    ) { permissions ->
+        if (hasAudioReadPermission(context)) {
+            scanAudioFiles()
+        } else {
+            toast = if (permissions.values.any { it }) {
+                "يلزم السماح بالوصول إلى ملفات الصوت لفحص المكتبة"
+            } else {
+                "لم يتم منح إذن الوصول إلى ملفات الوسائط"
+            }
+        }
+    }
+
+    fun scanDeviceAudio() {
+        val missingPermissions = mediaPermissionsToRequest(context)
+        if (missingPermissions.isEmpty()) {
+            scanAudioFiles()
+        } else {
+            mediaPermission.launch(missingPermissions)
+        }
     }
 
     LaunchedEffect(Unit) {
@@ -381,6 +422,7 @@ private fun NaghamApp(player: MediaController?) {
                     isPlaying = player?.isPlaying == true,
                     toast = toast,
                     onImport = { importPicker.launch(arrayOf("audio/*")) },
+                    onScan = ::scanDeviceAudio,
                     onSettings = { settingsOpen = true },
                     onTrash = { trashOpen = true },
                     onOpenPlayer = { page = true },
@@ -439,6 +481,7 @@ private fun LibraryScreen(
     isPlaying: Boolean,
     toast: String,
     onImport: () -> Unit,
+    onScan: () -> Unit,
     onSettings: () -> Unit,
     onTrash: () -> Unit,
     onOpenPlayer: () -> Unit,
@@ -458,6 +501,7 @@ private fun LibraryScreen(
                 Text("مكتبتك الصوتية المحفوظة بالكامل", color = Muted, fontSize = 13.sp)
             }
             Row {
+                IconButton(onClick = onScan) { Icon(Icons.Default.Refresh, "فحص ملفات الصوت", tint = Gold) }
                 IconButton(onClick = onImport) { Icon(Icons.Default.Add, "استيراد", tint = Gold) }
                 IconButton(onClick = onSettings) { Icon(Icons.Default.Settings, "الإعدادات", tint = Gold) }
             }
@@ -1047,6 +1091,28 @@ private fun shareTrack(context: Context, track: AudioTrack) {
     }
     context.startActivity(Intent.createChooser(send, "مشاركة ${track.title}"))
 }
+
+private fun hasAudioReadPermission(context: Context): Boolean =
+    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+        context.checkSelfPermission(android.Manifest.permission.READ_MEDIA_AUDIO) ==
+            PackageManager.PERMISSION_GRANTED
+    } else {
+        context.checkSelfPermission(android.Manifest.permission.READ_EXTERNAL_STORAGE) ==
+            PackageManager.PERMISSION_GRANTED
+    }
+
+private fun mediaPermissionsToRequest(context: Context): Array<String> =
+    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+        arrayOf(
+            android.Manifest.permission.READ_MEDIA_AUDIO,
+            android.Manifest.permission.READ_MEDIA_VIDEO,
+        ).filter {
+            context.checkSelfPermission(it) != PackageManager.PERMISSION_GRANTED
+        }.toTypedArray()
+    } else {
+        if (hasAudioReadPermission(context)) emptyArray()
+        else arrayOf(android.Manifest.permission.READ_EXTERNAL_STORAGE)
+    }
 
 private fun formatDuration(milliseconds: Long): String {
     if (milliseconds <= 0) return "--:--"

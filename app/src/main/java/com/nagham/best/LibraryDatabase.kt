@@ -1,10 +1,12 @@
 package com.nagham.best
 
 import android.content.ContentResolver
+import android.content.ContentUris
 import android.content.Context
 import android.media.MediaMetadataRetriever
 import android.net.Uri
 import android.provider.OpenableColumns
+import android.provider.MediaStore
 import androidx.room.Dao
 import androidx.room.Database
 import androidx.room.Entity
@@ -16,6 +18,7 @@ import androidx.room.Room
 import androidx.room.RoomDatabase
 import kotlinx.coroutines.flow.Flow
 import java.io.File
+import java.io.IOException
 import java.util.UUID
 
 @Entity(tableName = "audio_tracks")
@@ -96,6 +99,50 @@ class LibraryRepository(
 ) {
     private val resolver: ContentResolver = context.contentResolver
 
+    suspend fun importDeviceAudio(): Int {
+        val files = mutableListOf<Triple<Uri, String, Long>>()
+        resolver.query(
+            MediaStore.Audio.Media.EXTERNAL_CONTENT_URI,
+            arrayOf(
+                MediaStore.Audio.Media._ID,
+                OpenableColumns.DISPLAY_NAME,
+                MediaStore.Audio.Media.SIZE,
+            ),
+            null,
+            null,
+            "${MediaStore.Audio.Media.TITLE} ASC",
+        )?.use { cursor ->
+            val idColumn = cursor.getColumnIndexOrThrow(MediaStore.Audio.Media._ID)
+            val nameColumn = cursor.getColumnIndexOrThrow(OpenableColumns.DISPLAY_NAME)
+            val sizeColumn = cursor.getColumnIndexOrThrow(MediaStore.Audio.Media.SIZE)
+            while (cursor.moveToNext()) {
+                val uri = ContentUris.withAppendedId(
+                    MediaStore.Audio.Media.EXTERNAL_CONTENT_URI,
+                    cursor.getLong(idColumn),
+                )
+                val name = cursor.getString(nameColumn) ?: "مقطع صوتي"
+                files += Triple(uri, name, cursor.getLong(sizeColumn))
+            }
+        } ?: throw IOException("تعذر قراءة مكتبة الصوت على الجهاز")
+
+        val knownTracks = dao.all().toMutableList()
+        var imported = 0
+        files.forEach { (uri, name, size) ->
+            val normalizedName = normalize(name)
+            val alreadyImported = knownTracks.any { existing ->
+                normalize(existing.title) == normalizedName ||
+                    (size >= 0 && existing.sizeBytes == size &&
+                        existing.title.equals(name, ignoreCase = true))
+            }
+            if (!alreadyImported) {
+                val (track, duplicate) = import(uri, name)
+                knownTracks += track
+                if (!duplicate) imported++
+            }
+        }
+        return imported
+    }
+
     suspend fun import(uri: Uri, displayName: String?): Pair<AudioTrack, Boolean> {
         val sourceName = displayName ?: queryDisplayName(uri) ?: "مقطع صوتي"
         val id = UUID.randomUUID().toString()
@@ -106,7 +153,7 @@ class LibraryRepository(
         val size = resolver.openInputStream(uri)?.use { input ->
             destination.outputStream().use { output -> input.copyTo(output) }
             destination.length()
-        } ?: error("تعذر فتح الملف الصوتي المحدد")
+        } ?: throw IOException("تعذر فتح الملف الصوتي المحدد")
 
         val retriever = MediaMetadataRetriever()
         val duration = try {
