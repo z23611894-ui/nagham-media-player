@@ -37,6 +37,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
@@ -437,6 +438,15 @@ private fun NaghamApp(player: MediaController?) {
                     onSettings = { settingsOpen = true },
                     onTrash = { trashOpen = true },
                     onOpenPlayer = { page = true },
+                    onOpenLast = {
+                        val last = library.find { it.id == currentId }
+                        if (last != null) {
+                            play(last)
+                            page = true
+                        } else {
+                            toast = "لا يوجد مقطع سابق محفوظ"
+                        }
+                    },
                     onPlay = ::play,
                     onShare = { shareTrack(context, it) },
                     onDelete = ::moveToTrash,
@@ -491,12 +501,15 @@ private fun LibraryScreen(
     onSettings: () -> Unit,
     onTrash: () -> Unit,
     onOpenPlayer: () -> Unit,
+    onOpenLast: () -> Unit,
     onPlay: (AudioTrack) -> Unit,
     onShare: (AudioTrack) -> Unit,
     onDelete: (AudioTrack) -> Unit,
     onNext: () -> Unit,
     onPrevious: () -> Unit,
 ) {
+    val listState = rememberLazyListState()
+    val scope = rememberCoroutineScope()
     Column(Modifier.fillMaxSize().background(Deep).padding(horizontal = 18.dp)) {
         Row(
             Modifier.fillMaxWidth().padding(top = 22.dp, bottom = 16.dp),
@@ -541,23 +554,37 @@ private fun LibraryScreen(
             }
         } else {
             Box(Modifier.weight(1f).fillMaxWidth()) {
-                LazyColumn(Modifier.fillMaxSize(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                LazyColumn(
+                    state = listState,
+                    modifier = Modifier.fillMaxSize(),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
                     items(library, key = { it.id }) { track ->
                         TrackRow(track, track.id == currentId, onPlay, onShare, onDelete)
                     }
                 }
-                Row(
-                    Modifier.align(Alignment.BottomEnd).padding(10.dp),
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                Column(
+                    Modifier.align(Alignment.CenterEnd).padding(end = 8.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally,
                 ) {
                     androidx.compose.material3.FloatingActionButton(
-                        onClick = onPrevious,
+                        onClick = { scope.launch { listState.animateScrollToItem(0) } },
                         containerColor = Color(0xFF31394B),
-                    ) { Icon(Icons.Default.SkipPrevious, "المقطع السابق", tint = Gold) }
+                        modifier = Modifier.size(48.dp),
+                    ) { Icon(Icons.Default.ArrowBack, "الانتقال إلى أعلى القائمة", tint = Gold) }
                     androidx.compose.material3.FloatingActionButton(
-                        onClick = onNext,
-                        containerColor = Gold,
-                    ) { Icon(Icons.Default.SkipNext, "المقطع التالي", tint = Deep) }
+                        onClick = { scope.launch { listState.animateScrollToItem((library.size - 1).coerceAtLeast(0)) } },
+                        containerColor = Color(0xFF31394B),
+                        modifier = Modifier.size(48.dp),
+                    ) { Icon(Icons.Default.FastForward, "الانتقال إلى أسفل القائمة", tint = Gold) }
+                }
+                androidx.compose.material3.FloatingActionButton(
+                    onClick = onOpenLast,
+                    containerColor = Gold,
+                    modifier = Modifier.align(Alignment.BottomEnd).padding(10.dp).size(60.dp),
+                ) {
+                    Icon(Icons.Default.Headphones, "فتح آخر مقطع استمعت إليه", tint = Deep)
                 }
             }
         }
