@@ -165,9 +165,6 @@ private fun NaghamApp(player: MediaController?) {
     val library by dao.library().collectAsStateWithLifecycle(initialValue = emptyList())
     val trash by dao.trash().collectAsStateWithLifecycle(initialValue = emptyList())
     val scope = rememberCoroutineScope()
-    val notificationPermission = androidx.activity.compose.rememberLauncherForActivityResult(
-        ActivityResultContracts.RequestPermission(),
-    ) { }
     var page by remember { mutableStateOf(false) }
     var settingsOpen by remember { mutableStateOf(false) }
     var trashOpen by remember { mutableStateOf(false) }
@@ -219,6 +216,22 @@ private fun NaghamApp(player: MediaController?) {
                 toast = "تعذّر قراءة بعض ملفات الصوت"
             } catch (_: IllegalArgumentException) {
                 toast = "تعذّر استيراد ملف صوتي غير مدعوم"
+            } catch (_: RuntimeException) {
+                toast = "تعذّر فحص أحد ملفات الصوت؛ تحقق من سلامة ملفات الجهاز"
+            }
+        }
+    }
+
+    val startupPermissions = androidx.activity.compose.rememberLauncherForActivityResult(
+        ActivityResultContracts.RequestMultiplePermissions(),
+    ) { permissions ->
+        if (hasAudioReadPermission(context)) {
+            scanAudioFiles()
+        } else {
+            toast = if (permissions.values.any { it }) {
+                "يلزم السماح بالوصول إلى ملفات الصوت لفحص المكتبة"
+            } else {
+                "لم يتم منح إذن الوصول إلى ملفات الوسائط"
             }
         }
     }
@@ -247,14 +260,16 @@ private fun NaghamApp(player: MediaController?) {
     }
 
     LaunchedEffect(Unit) {
-        if (Build.VERSION.SDK_INT >= 33 &&
-            context.checkSelfPermission(android.Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
-        ) {
-            notificationPermission.launch(android.Manifest.permission.POST_NOTIFICATIONS)
+        val startupPermissionsToRequest = buildList {
+            if (Build.VERSION.SDK_INT >= 33 &&
+                context.checkSelfPermission(android.Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
+            ) {
+                add(android.Manifest.permission.POST_NOTIFICATIONS)
+            }
+            addAll(mediaPermissionsToRequest(context))
         }
-        val missingMediaPermissions = mediaPermissionsToRequest(context)
-        if (missingMediaPermissions.isNotEmpty()) {
-            mediaPermission.launch(missingMediaPermissions)
+        if (startupPermissionsToRequest.isNotEmpty()) {
+            startupPermissions.launch(startupPermissionsToRequest.toTypedArray())
         } else {
             scanAudioFiles()
         }
