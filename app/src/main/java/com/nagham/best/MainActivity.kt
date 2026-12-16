@@ -118,14 +118,8 @@ import androidx.media3.common.MediaItem
 import androidx.media3.common.MediaMetadata
 import androidx.media3.common.PlaybackParameters
 import androidx.media3.common.Player
-import androidx.media3.common.MediaItem.ClippingConfiguration
 import androidx.media3.session.MediaController
 import androidx.media3.session.SessionToken
-import androidx.media3.transformer.EditedMediaItem
-import androidx.media3.transformer.ExportException
-import androidx.media3.transformer.ExportResult
-import androidx.media3.transformer.Transformer
-import androidx.media3.common.util.UnstableApi
 import com.google.common.util.concurrent.ListenableFuture
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
@@ -133,7 +127,6 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
 import java.util.concurrent.Executor
-import kotlin.math.pow
 
 private val Gold = Color(0xFFF3D79E)
 private val Muted = Color(0xFF94A3B8)
@@ -178,17 +171,17 @@ private fun NaghamApp(player: MediaController?) {
     var page by remember { mutableStateOf(false) }
     var settingsOpen by remember { mutableStateOf(false) }
     var trashOpen by remember { mutableStateOf(false) }
-    var cutTrack by remember { mutableStateOf<AudioTrack?>(null) }
     var currentId by remember { mutableStateOf("") }
     var refresh by remember { mutableIntStateOf(0) }
     var coverPath by remember { mutableStateOf<String?>(null) }
     var seekSeconds by remember { mutableIntStateOf(20) }
     var speed by remember { mutableFloatStateOf(1f) }
-    var pitch by remember { mutableIntStateOf(0) }
     var repeatCurrent by remember { mutableStateOf(false) }
     var fullscreen by remember { mutableStateOf(false) }
     var sleepRemaining by remember { mutableLongStateOf(0L) }
     var toast by remember { mutableStateOf("") }
+    var sortKey by remember { mutableStateOf("newest") }
+    val sortedLibrary = remember(library, sortKey) { sortLibrary(library, sortKey) }
 
     val importPicker = androidx.activity.compose.rememberLauncherForActivityResult(
         ActivityResultContracts.OpenMultipleDocuments(),
@@ -259,11 +252,17 @@ private fun NaghamApp(player: MediaController?) {
         ) {
             notificationPermission.launch(android.Manifest.permission.POST_NOTIFICATIONS)
         }
+        val missingMediaPermissions = mediaPermissionsToRequest(context)
+        if (missingMediaPermissions.isNotEmpty()) {
+            mediaPermission.launch(missingMediaPermissions)
+        } else {
+            scanAudioFiles()
+        }
         coverPath = dao.getSetting("cover_path")?.value?.takeIf(String::isNotBlank)
         seekSeconds = dao.getSetting("seek_seconds")?.value?.toIntOrNull() ?: 20
         speed = dao.getSetting("speed")?.value?.toFloatOrNull() ?: 1f
-        pitch = dao.getSetting("pitch")?.value?.toIntOrNull() ?: 0
         currentId = dao.getSetting("last_track")?.value.orEmpty()
+        sortKey = dao.getSetting("sort_key")?.value ?: "newest"
         repository.removeDuplicates()
     }
     LaunchedEffect(player) {
@@ -287,14 +286,14 @@ private fun NaghamApp(player: MediaController?) {
     }
 
     fun play(track: AudioTrack) {
-        if (library.isEmpty() || player == null) return
+        if (sortedLibrary.isEmpty() || player == null) return
         currentId = track.id
         scope.launch { dao.saveSetting(AppSetting("last_track", track.id)) }
-        val items = library.map(::toMediaItem)
-        val index = library.indexOfFirst { it.id == track.id }.coerceAtLeast(0)
+        val items = sortedLibrary.map(::toMediaItem)
+        val index = sortedLibrary.indexOfFirst { it.id == track.id }.coerceAtLeast(0)
         player.setMediaItems(items, index, track.positionMs)
         player.repeatMode = if (repeatCurrent) Player.REPEAT_MODE_ONE else Player.REPEAT_MODE_OFF
-        player.playbackParameters = PlaybackParameters(speed, 2f.pow(pitch / 12f))
+        player.playbackParameters = PlaybackParameters(speed, 1f)
         player.prepare()
         player.play()
     }
@@ -304,13 +303,13 @@ private fun NaghamApp(player: MediaController?) {
             val activePlayer = player
             val current = activePlayer?.currentMediaItem?.mediaId
             if (activePlayer != null && current != null) {
-                val oldIndex = library.indexOfFirst { it.id == track.id }
-                val remaining = library.filterNot { it.id == track.id }
+                val oldIndex = sortedLibrary.indexOfFirst { it.id == track.id }
+                val remaining = sortedLibrary.filterNot { it.id == track.id }
                 val nextTrack = if (current == track.id) {
-                    library.drop(oldIndex + 1).firstOrNull()
-                        ?: library.take(oldIndex.coerceAtLeast(0)).lastOrNull()
+                    sortedLibrary.drop(oldIndex + 1).firstOrNull()
+                        ?: sortedLibrary.take(oldIndex.coerceAtLeast(0)).lastOrNull()
                 } else {
-                    library.find { it.id == current }
+                    sortedLibrary.find { it.id == current }
                 }
                 if (nextTrack == null) {
                     activePlayer.pause()
@@ -330,9 +329,8 @@ private fun NaghamApp(player: MediaController?) {
         }
     }
 
-    BackHandler(enabled = settingsOpen || trashOpen || cutTrack != null || page) {
+    BackHandler(enabled = settingsOpen || trashOpen || page) {
         when {
-            cutTrack != null -> cutTrack = null
             settingsOpen -> settingsOpen = false
             trashOpen -> trashOpen = false
             else -> {
@@ -368,7 +366,7 @@ private fun NaghamApp(player: MediaController?) {
         Surface(Modifier.fillMaxSize(), color = Deep) {
             if (page) {
                 PlayerScreen(
-                    library = library,
+                    library = sortedLibrary,
                     player = player,
                     currentId = currentId,
                     coverPath = coverPath,
@@ -409,41 +407,43 @@ private fun NaghamApp(player: MediaController?) {
                             }
                         }
                     },
-                    onCut = { currentId.let { id -> library.find { it.id == id }?.let { cutTrack = it } } },
                     onShare = { currentId.let { id -> library.find { it.id == id }?.let { shareTrack(context, it) } } },
                     speed = speed,
-                    onSpeed = { speed = it; player?.playbackParameters = PlaybackParameters(it, 2f.pow(pitch / 12f)); scope.launch { dao.saveSetting(AppSetting("speed", it.toString())) } },
+                    onSpeed = { speed = it; player?.playbackParameters = PlaybackParameters(it, 1f); scope.launch { dao.saveSetting(AppSetting("speed", it.toString())) } },
                     refresh = refresh,
                 )
             } else {
                 LibraryScreen(
-                    library = library,
+                    library = sortedLibrary,
                     currentId = currentId,
                     isPlaying = player?.isPlaying == true,
                     toast = toast,
-                    onImport = { importPicker.launch(arrayOf("audio/*")) },
                     onScan = ::scanDeviceAudio,
                     onSettings = { settingsOpen = true },
                     onTrash = { trashOpen = true },
                     onOpenPlayer = { page = true },
                     onPlay = ::play,
                     onShare = { shareTrack(context, it) },
-                    onCut = { cutTrack = it },
                     onDelete = ::moveToTrash,
+                    onNext = { player?.seekToNextMediaItem() },
+                    onPrevious = { player?.seekToPreviousMediaItem() },
                 )
             }
 
             if (settingsOpen) {
                 SettingsDialog(
-                    library = library,
+                    library = sortedLibrary,
                     dao = dao,
                     seekSeconds = seekSeconds,
                     speed = speed,
-                    pitch = pitch,
+                    sortKey = sortKey,
                     sleepRemaining = sleepRemaining,
                     onSeekSeconds = { seekSeconds = it },
-                    onSpeed = { speed = it; player?.playbackParameters = PlaybackParameters(it, 2f.pow(pitch / 12f)); scope.launch { dao.saveSetting(AppSetting("speed", it.toString())) } },
-                    onPitch = { pitch = it; player?.playbackParameters = PlaybackParameters(speed, 2f.pow(it / 12f)); scope.launch { dao.saveSetting(AppSetting("pitch", it.toString())) } },
+                    onSpeed = { speed = it; player?.playbackParameters = PlaybackParameters(it, 1f); scope.launch { dao.saveSetting(AppSetting("speed", it.toString())) } },
+                    onSort = { key ->
+                        sortKey = key
+                        scope.launch { dao.saveSetting(AppSetting("sort_key", key)) }
+                    },
                     onSleep = { minutes -> sleepRemaining = minutes * 60L },
                     onCancelSleep = { sleepRemaining = 0L },
                     onClose = { settingsOpen = false },
@@ -461,14 +461,6 @@ private fun NaghamApp(player: MediaController?) {
                     onClose = { trashOpen = false },
                 )
             }
-            cutTrack?.let { track ->
-                CutDialog(
-                    track = track,
-                    onClose = { cutTrack = null },
-                    onToast = { toast = it },
-                    onSaved = { newTrack -> scope.launch { dao.insert(newTrack); toast = "تم حفظ المقطع المقصوص في المكتبة" } },
-                )
-            }
         }
         }
     }
@@ -480,15 +472,15 @@ private fun LibraryScreen(
     currentId: String,
     isPlaying: Boolean,
     toast: String,
-    onImport: () -> Unit,
     onScan: () -> Unit,
     onSettings: () -> Unit,
     onTrash: () -> Unit,
     onOpenPlayer: () -> Unit,
     onPlay: (AudioTrack) -> Unit,
     onShare: (AudioTrack) -> Unit,
-    onCut: (AudioTrack) -> Unit,
     onDelete: (AudioTrack) -> Unit,
+    onNext: () -> Unit,
+    onPrevious: () -> Unit,
 ) {
     Column(Modifier.fillMaxSize().background(Deep).padding(horizontal = 18.dp)) {
         Row(
@@ -502,7 +494,6 @@ private fun LibraryScreen(
             }
             Row {
                 IconButton(onClick = onScan) { Icon(Icons.Default.Refresh, "فحص ملفات الصوت", tint = Gold) }
-                IconButton(onClick = onImport) { Icon(Icons.Default.Add, "استيراد", tint = Gold) }
                 IconButton(onClick = onSettings) { Icon(Icons.Default.Settings, "الإعدادات", tint = Gold) }
             }
         }
@@ -518,10 +509,6 @@ private fun LibraryScreen(
                         Icon(Icons.Default.Delete, null, tint = Gold, modifier = Modifier.size(18.dp))
                         Text(" السلة", color = Gold)
                     }
-                    Button(onClick = onImport, modifier = Modifier.weight(1f), colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF31394B))) {
-                        Icon(Icons.Default.Add, null, tint = Gold, modifier = Modifier.size(18.dp))
-                        Text(" استيراد", color = Color.White)
-                    }
                     if (library.isNotEmpty()) {
                         IconButton(onClick = onOpenPlayer) { Icon(Icons.Default.Headphones, "فتح المشغل", tint = Gold) }
                     }
@@ -534,13 +521,28 @@ private fun LibraryScreen(
                 Column(horizontalAlignment = Alignment.CenterHorizontally) {
                     Icon(Icons.Default.Folder, null, tint = Muted, modifier = Modifier.size(48.dp))
                     Text("مكتبتك فارغة", color = Color.White, fontWeight = FontWeight.Bold)
-                    Text("استورد ملفاتك الصوتية لتبدأ الاستماع", color = Muted)
+                    Text("سيتم إضافة الصوتيات من جهازك تلقائياً", color = Muted)
                 }
             }
         } else {
-            LazyColumn(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                items(library, key = { it.id }) { track ->
-                    TrackRow(track, track.id == currentId, onPlay, onShare, onCut, onDelete)
+            Box(Modifier.weight(1f).fillMaxWidth()) {
+                LazyColumn(Modifier.fillMaxSize(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    items(library, key = { it.id }) { track ->
+                        TrackRow(track, track.id == currentId, onPlay, onShare, onDelete)
+                    }
+                }
+                Row(
+                    Modifier.align(Alignment.BottomEnd).padding(10.dp),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    androidx.compose.material3.FloatingActionButton(
+                        onClick = onPrevious,
+                        containerColor = Color(0xFF31394B),
+                    ) { Icon(Icons.Default.SkipPrevious, "المقطع السابق", tint = Gold) }
+                    androidx.compose.material3.FloatingActionButton(
+                        onClick = onNext,
+                        containerColor = Gold,
+                    ) { Icon(Icons.Default.SkipNext, "المقطع التالي", tint = Deep) }
                 }
             }
         }
@@ -567,7 +569,6 @@ private fun TrackRow(
     selected: Boolean,
     onPlay: (AudioTrack) -> Unit,
     onShare: (AudioTrack) -> Unit,
-    onCut: (AudioTrack) -> Unit,
     onDelete: (AudioTrack) -> Unit,
 ) {
     Card(colors = CardDefaults.cardColors(containerColor = if (selected) Color(0xFF1D2635) else Panel)) {
@@ -578,7 +579,6 @@ private fun TrackRow(
                 Text("${formatDuration(track.durationMs)}  •  ${formatBytes(track.sizeBytes)}", color = Muted, fontSize = 12.sp)
             }
             IconButton(onClick = { onShare(track) }) { Icon(Icons.Default.Share, "مشاركة", tint = Muted, modifier = Modifier.size(19.dp)) }
-            IconButton(onClick = { onCut(track) }) { Icon(Icons.Default.Tune, "قص", tint = Gold, modifier = Modifier.size(19.dp)) }
             IconButton(onClick = { onDelete(track) }) { Icon(Icons.Default.Delete, "حذف", tint = Color(0xFFFB7185), modifier = Modifier.size(19.dp)) }
         }
     }
@@ -606,7 +606,6 @@ private fun PlayerScreen(
     onSeek: (Long) -> Unit,
     onSkip: (Int) -> Unit,
     onSavePosition: () -> Unit,
-    onCut: () -> Unit,
     onShare: () -> Unit,
     speed: Float,
     onSpeed: (Float) -> Unit,
@@ -667,7 +666,6 @@ private fun PlayerScreen(
         Text(track?.title ?: "اختر مقطعاً من المكتبة", color = Color.White, fontSize = 20.sp, fontWeight = FontWeight.Bold, maxLines = 1)
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
             TextButton(onClick = onShare) { Icon(Icons.Default.Share, null, tint = Gold); Text("مشاركة", color = Gold) }
-            TextButton(onClick = onCut) { Icon(Icons.Default.Tune, null, tint = Gold); Text("قص", color = Gold) }
         }
         if (showTime) {
             Row(Modifier.fillMaxWidth().padding(top = 8.dp), horizontalArrangement = Arrangement.SpaceBetween) {
@@ -794,11 +792,11 @@ private fun SettingsDialog(
     dao: LibraryDao,
     seekSeconds: Int,
     speed: Float,
-    pitch: Int,
+    sortKey: String,
     sleepRemaining: Long,
     onSeekSeconds: (Int) -> Unit,
     onSpeed: (Float) -> Unit,
-    onPitch: (Int) -> Unit,
+    onSort: (String) -> Unit,
     onSleep: (Long) -> Unit,
     onCancelSleep: () -> Unit,
     onClose: () -> Unit,
@@ -851,15 +849,21 @@ private fun SettingsDialog(
                 }
                 item {
                     Divider(color = Color(0xFF31394B))
-                    Text("طبقة الصوت", color = Color.White, fontWeight = FontWeight.Bold)
-                    Row(horizontalArrangement = Arrangement.SpaceEvenly, modifier = Modifier.fillMaxWidth()) {
-                        listOf(-2, -1, 1, 2).forEach { step ->
-                            OutlinedButton(onClick = { onPitch((pitch + step).coerceIn(-12, 12)) }) { Text(if (step > 0) "+$step" else "$step", color = Gold) }
+                    Text("ترتيب المكتبة", color = Color.White, fontWeight = FontWeight.Bold)
+                    val sortOptions = listOf(
+                        "newest" to "الأحدث أولاً",
+                        "oldest" to "الأقدم أولاً",
+                        "title_az" to "الاسم: أ إلى ي",
+                        "title_za" to "الاسم: ي إلى أ",
+                        "duration_desc" to "الأطول أولاً",
+                        "duration_asc" to "الأقصر أولاً",
+                    )
+                    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                        sortOptions.forEach { (key, label) ->
+                            TextButton(onClick = { onSort(key) }, modifier = Modifier.fillMaxWidth()) {
+                                Text(label, color = if (sortKey == key) Gold else Color.White)
+                            }
                         }
-                    }
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Text("المستوى ${pitch} semitone", color = Muted, modifier = Modifier.weight(1f))
-                        TextButton(onClick = { onPitch(0) }) { Text("إعادة ضبط", color = Gold) }
                     }
                 }
                 item {
@@ -972,109 +976,6 @@ private fun TrashDialog(
     )
 }
 
-@OptIn(UnstableApi::class)
-@Composable
-private fun CutDialog(
-    track: AudioTrack,
-    onClose: () -> Unit,
-    onToast: (String) -> Unit,
-    onSaved: (AudioTrack) -> Unit,
-) {
-    val context = LocalContext.current
-    var start by remember { mutableStateOf("0") }
-    var end by remember { mutableStateOf((track.durationMs / 1000).toString()) }
-    var exporting by remember { mutableStateOf(false) }
-    AlertDialog(
-        onDismissRequest = { if (!exporting) onClose() },
-        title = { Text("قص المقطع الصوتي", color = Gold) },
-        text = {
-            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                Text(track.title, color = Color.White, maxLines = 1)
-                Text("المدة: ${formatHms(track.durationMs)} — أدخل نقطة البداية والنهاية بالثواني", color = Muted)
-                OutlinedTextField(
-                    value = start,
-                    onValueChange = { start = it.filter(Char::isDigit).take(8) },
-                    label = { Text("بداية المقطع (ثانية)") },
-                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
-                    singleLine = true,
-                )
-                OutlinedTextField(
-                    value = end,
-                    onValueChange = { end = it.filter(Char::isDigit).take(8) },
-                    label = { Text("نهاية المقطع (ثانية)") },
-                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
-                    singleLine = true,
-                )
-                if (exporting) Text("جارٍ تصدير المقطع محلياً…", color = Gold)
-            }
-        },
-        confirmButton = {
-            TextButton(
-                enabled = !exporting,
-                onClick = {
-                    val startMs = (start.toLongOrNull() ?: -1) * 1000
-                    val endMs = (end.toLongOrNull() ?: -1) * 1000
-                    if (startMs < 0 || endMs <= startMs || (track.durationMs > 0 && endMs > track.durationMs)) {
-                        onToast("تحقق من نقطة البداية والنهاية")
-                        return@TextButton
-                    }
-                    val directory = File(context.filesDir, "media").apply { mkdirs() }
-                    val target = File(directory, "clip-${System.currentTimeMillis()}.m4a")
-                    val clipping = ClippingConfiguration.Builder()
-                        .setStartPositionMs(startMs)
-                        .setEndPositionMs(endMs)
-                        .build()
-                    val input = MediaItem.Builder()
-                        .setUri(Uri.fromFile(File(track.filePath)))
-                        .setClippingConfiguration(clipping)
-                        .build()
-                    val edited = EditedMediaItem.Builder(input).setRemoveVideo(true).build()
-                    exporting = true
-                    Transformer.Builder(context)
-                        .addListener(object : Transformer.Listener {
-                            override fun onCompleted(composition: androidx.media3.transformer.Composition, exportResult: ExportResult) {
-                                val length = try {
-                                    val retriever = android.media.MediaMetadataRetriever()
-                                    retriever.setDataSource(target.absolutePath)
-                                    val result = retriever.extractMetadata(android.media.MediaMetadataRetriever.METADATA_KEY_DURATION)
-                                        ?.toLongOrNull() ?: (endMs - startMs)
-                                    retriever.release()
-                                    result
-                                } catch (_: RuntimeException) {
-                                    endMs - startMs
-                                }
-                                onSaved(
-                                    AudioTrack(
-                                        id = java.util.UUID.randomUUID().toString(),
-                                        title = "${track.title} (قصاصة)",
-                                        filePath = target.absolutePath,
-                                        sizeBytes = target.length(),
-                                        durationMs = length,
-                                    ),
-                                )
-                                exporting = false
-                                onClose()
-                            }
-
-                            override fun onError(
-                                composition: androidx.media3.transformer.Composition,
-                                exportResult: ExportResult,
-                                exportException: ExportException,
-                            ) {
-                                exporting = false
-                                onToast("تعذر قص الملف: ${exportException.message ?: "خطأ في التصدير"}")
-                            }
-                        })
-                        .build()
-                        .start(edited, target.absolutePath)
-                },
-            ) { Text("حفظ المقطع", color = Gold) }
-        },
-        dismissButton = { TextButton(onClick = onClose, enabled = !exporting) { Text("إلغاء", color = Muted) } },
-        containerColor = Panel,
-    )
-}
-
 private fun toMediaItem(track: AudioTrack): MediaItem =
     MediaItem.Builder()
         .setMediaId(track.id)
@@ -1105,13 +1006,22 @@ private fun mediaPermissionsToRequest(context: Context): Array<String> =
     if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
         arrayOf(
             android.Manifest.permission.READ_MEDIA_AUDIO,
-            android.Manifest.permission.READ_MEDIA_VIDEO,
         ).filter {
             context.checkSelfPermission(it) != PackageManager.PERMISSION_GRANTED
         }.toTypedArray()
     } else {
         if (hasAudioReadPermission(context)) emptyArray()
         else arrayOf(android.Manifest.permission.READ_EXTERNAL_STORAGE)
+    }
+
+private fun sortLibrary(tracks: List<AudioTrack>, sortKey: String): List<AudioTrack> =
+    when (sortKey) {
+        "oldest" -> tracks.sortedBy { it.addedAt }
+        "title_az" -> tracks.sortedWith(compareBy<AudioTrack> { it.title.trim().lowercase() })
+        "title_za" -> tracks.sortedWith(compareByDescending<AudioTrack> { it.title.trim().lowercase() })
+        "duration_desc" -> tracks.sortedByDescending { it.durationMs }
+        "duration_asc" -> tracks.sortedBy { it.durationMs }
+        else -> tracks.sortedByDescending { it.addedAt }
     }
 
 private fun formatDuration(milliseconds: Long): String {
